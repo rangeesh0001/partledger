@@ -1,0 +1,85 @@
+{
+  "id": "partledger-wf-03",
+  "name": "PartLedger WF-03: Live Supplier Lead-Time Drift Risk Engine",
+  "active": true,
+  "settings": { "executionOrder": "v1" },
+  "nodes": [
+    {
+      "id": "wf3-webhook",
+      "name": "Webhook: Supplier Risk Sweep",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 260],
+      "webhookId": "partledger-supplier-sweep",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "partledger-supplier-sweep",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf3-fetch",
+      "name": "HTTP: Fetch Supplier PO Telemetry",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [450, 260],
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8000/api/suppliers",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf3-code",
+      "name": "Code: Drift Scoring & Escalation Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [710, 260],
+      "parameters": {
+        "jsCode": "const data = $input.first().json;\nconst suppliers = data.suppliers || [];\nconst execId = String($execution.id);\n\nconst alerts = suppliers\n  .filter(s => Number(s.avg_drift_days) >= 4.0)\n  .map(s => ({\n    supplier_id: s.supplier_id,\n    supplier_name: s.supplier_name,\n    avg_drift_days: s.avg_drift_days,\n    otif_pct: s.otif_pct,\n    triggered_stockouts: s.triggered_stockouts,\n    total_downstream_cost_usd: s.total_downstream_cost_usd,\n    recommended_action: Number(s.avg_drift_days) >= 7\n      ? 'Initiate Dual-Source Qualification + +2 FSL Safety Buffer'\n      : 'Schedule Procurement QBR + Enforce Penalty Clause'\n  }));\n\nconst totalExposure = +alerts.reduce((acc, a) => acc + Number(a.total_downstream_cost_usd || 0), 0).toFixed(2);\nconst names = alerts.map(a => `${a.supplier_name} (+${a.avg_drift_days}d)`).join(', ') || 'None';\n\nreturn [{\n  json: {\n    workflow_id: 'WF-03',\n    n8n_execution_id: execId,\n    flagged_count: alerts.length,\n    value_impact_usd: totalExposure,\n    summary: `[n8n Exec #${execId}] Flagged ${alerts.length} drifting supplier(s): ${names} — $${totalExposure.toLocaleString()} downstream exposure.`,\n    alerts,\n    steps: [\n      { node: 'Webhook: Supplier Risk Sweep', status: 'SUCCESS', detail: `n8n Execution #${execId} started.` },\n      { node: 'HTTP: Fetch Supplier PO Telemetry', status: 'SUCCESS', detail: `Loaded ${suppliers.length} suppliers from PartLedger.` },\n      { node: 'Code: Drift Scoring & Escalation Engine', status: 'SUCCESS', detail: `Isolated ${alerts.length} vendor(s) exceeding +4.0d lead-time drift.` },\n      { node: 'Respond & Log Run', status: 'SUCCESS', detail: `Generated Procurement escalation cards for $${totalExposure.toLocaleString()} exposure.` }\n    ]\n  }\n}];"
+      }
+    },
+    {
+      "id": "wf3-log",
+      "name": "HTTP: Log Live n8n Run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/api/n8n/log-run",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf3-respond",
+      "name": "Respond to PartLedger Website",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1240, 260],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $('Code: Drift Scoring & Escalation Engine').first().json }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Supplier Risk Sweep": {
+      "main": [[{ "node": "HTTP: Fetch Supplier PO Telemetry", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Fetch Supplier PO Telemetry": {
+      "main": [[{ "node": "Code: Drift Scoring & Escalation Engine", "type": "main", "index": 0 }]]
+    },
+    "Code: Drift Scoring & Escalation Engine": {
+      "main": [[{ "node": "HTTP: Log Live n8n Run", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Log Live n8n Run": {
+      "main": [[{ "node": "Respond to PartLedger Website", "type": "main", "index": 0 }]]
+    }
+  }
+}

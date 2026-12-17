@@ -1,0 +1,67 @@
+{
+  "id": "partledger-wf-04",
+  "name": "PartLedger WF-04: Live n8n Grounded AI Copilot & CFO Digest",
+  "active": true,
+  "settings": { "executionOrder": "v1" },
+  "nodes": [
+    {
+      "id": "wf4-webhook",
+      "name": "Webhook: AI Copilot & CFO Query",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 260],
+      "webhookId": "partledger-ai-agent",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "partledger-ai-agent",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf4-snap",
+      "name": "HTTP: Fetch Live Ledger Snapshot",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [450, 260],
+      "parameters": {
+        "method": "GET",
+        "url": "=http://127.0.0.1:8000/api/n8n/copilot-snapshot?region={{ ($json.body || $json).region || 'ALL' }}&hub_id={{ ($json.body || $json).hub_id || 'ALL' }}&window={{ ($json.body || $json).window || '12m' }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf4-code",
+      "name": "Code: Grounded Supply Chain Reasoning",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [710, 260],
+      "parameters": {
+        "jsCode": "const req = $('Webhook: AI Copilot & CFO Query').first().json.body || $('Webhook: AI Copilot & CFO Query').first().json;\nconst snap = $input.first().json;\nconst q = String(req.question || 'executive brief').toLowerCase();\nconst execId = String($execution.id);\nconst k = snap.kpis;\nconst st = snap.stocking_summary;\nconst topRec = snap.top_recommendation;\nconst worstSup = snap.worst_supplier;\nconst worstCar = snap.worst_carrier;\nconst topInv = snap.top_invoice;\n\nlet answer = '';\nlet highlights = [];\nlet action = { label: 'Open Stocking Optimizer', type: 'TAB', id: 'stocking', tab: 'stocking' };\n\nif (q.includes('supplier') || q.includes('vendor') || q.includes('drift') || q.includes('delay') || q.includes('po')) {\n  answer = `[n8n Exec #${execId}] ${worstSup.supplier_name} is the #1 upstream root cause: +${worstSup.avg_drift_days}d avg lead-time drift (${worstSup.otif_pct}% OTIF), causing ${worstSup.triggered_stockouts} stockout air-expedites totaling $${Math.round(worstSup.total_downstream_cost_usd).toLocaleString()}.`;\n  highlights = [\n    { label: 'Worst Supplier', value: worstSup.supplier_name },\n    { label: 'Avg PO Drift', value: `+${worstSup.avg_drift_days}d` },\n    { label: 'Exposure', value: `$${Math.round(worstSup.total_downstream_cost_usd).toLocaleString()}` }\n  ];\n  action = { label: 'Open Supplier Root Cause', type: 'TAB', id: worstSup.supplier_id, tab: 'suppliers' };\n} else if (q.includes('carrier') || q.includes('lsp') || q.includes('freight') || q.includes('leakage') || q.includes('audit') || q.includes('invoice') || q.includes('inv-')) {\n  answer = `[n8n Exec #${execId}] 3-way freight audit flagged ${k.audit_defect_rate_pct}% of bills totaling $${Math.round(k.billing_leakage_usd).toLocaleString()} (${k.leakage_pct_of_freight}% of freight spend). Lowest-rated carrier: ${worstCar.carrier_name} (Grade ${worstCar.grade}, QBR ${worstCar.qbr_score}).`;\n  highlights = [\n    { label: 'Billing Leakage', value: `$${Math.round(k.billing_leakage_usd).toLocaleString()}` },\n    { label: 'Defect Rate', value: `${k.audit_defect_rate_pct}%` },\n    { label: 'Lowest LSP', value: `${worstCar.carrier_name} (${worstCar.grade})` }\n  ];\n  action = topInv\n    ? { label: `Inspect ${topInv.invoice_id}`, type: 'INVOICE', id: topInv.invoice_id, tab: 'audit' }\n    : { label: 'Open Freight Audit', type: 'TAB', id: 'audit', tab: 'audit' };\n} else if (q.includes('stock') || q.includes('save') || q.includes('turn') || q.includes('dio') || q.includes('buffer') || q.includes('working')) {\n  answer = `[n8n Exec #${execId}] Stocking optimization identifies $${Math.round(st.total_identified_annual_savings_usd).toLocaleString()}/yr net savings (${st.add_buffer_opportunities} FSL buffers + ${st.reduce_excess_opportunities} slow-mover trims), freeing $${Math.round(Math.abs(st.net_working_capital_impact_usd)).toLocaleString()} net working capital. Top SKU: ${topRec.sku} @ ${topRec.hub_id}.`;\n  highlights = [\n    { label: 'Annual Savings', value: `$${Math.round(st.total_identified_annual_savings_usd).toLocaleString()}` },\n    { label: 'Net WC Freed', value: `$${Math.round(Math.abs(st.net_working_capital_impact_usd)).toLocaleString()}` },\n    { label: 'Inv. Turns', value: `${k.inventory_turns}x` }\n  ];\n  action = { label: 'Open Stocking Optimizer', type: 'TAB', id: 'stocking', tab: 'stocking' };\n} else {\n  const totalRoi = Math.round(st.total_identified_annual_savings_usd + k.billing_leakage_usd);\n  answer = `[n8n Exec #${execId}] Cost-to-Serve is $${Math.round(k.total_cost_to_serve_usd).toLocaleString()} vs. $${Math.round(k.budget_usd).toLocaleString()} budget (+${k.budget_variance_pct}% over). Executing stocking + audit recovery captures $${totalRoi.toLocaleString()}/yr and brings the network under budget.`;\n  highlights = [\n    { label: 'Actual CTS', value: `$${Math.round(k.total_cost_to_serve_usd).toLocaleString()}` },\n    { label: 'Budget Var', value: `+${k.budget_variance_pct}%` },\n    { label: 'Addressable ROI', value: `$${totalRoi.toLocaleString()}` }\n  ];\n}\n\nreturn [{\n  json: {\n    n8n_execution_id: execId,\n    engine: 'LIVE_N8N_WORKFLOW',\n    answer,\n    highlights,\n    action\n  }\n}];"
+      }
+    },
+    {
+      "id": "wf4-respond",
+      "name": "Respond to PartLedger Website",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [980, 260],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: AI Copilot & CFO Query": {
+      "main": [[{ "node": "HTTP: Fetch Live Ledger Snapshot", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Fetch Live Ledger Snapshot": {
+      "main": [[{ "node": "Code: Grounded Supply Chain Reasoning", "type": "main", "index": 0 }]]
+    },
+    "Code: Grounded Supply Chain Reasoning": {
+      "main": [[{ "node": "Respond to PartLedger Website", "type": "main", "index": 0 }]]
+    }
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "id": "partledger-wf-02",
+  "name": "PartLedger WF-02: Live Carrier Dispute & Credit Claim Engine",
+  "active": true,
+  "settings": { "executionOrder": "v1" },
+  "nodes": [
+    {
+      "id": "wf2-webhook",
+      "name": "Webhook: Invoice Action Trigger",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 260],
+      "webhookId": "partledger-carrier-dispute",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "partledger-carrier-dispute",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf2-fetch",
+      "name": "HTTP: Fetch Invoice & Rate Card",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [450, 260],
+      "parameters": {
+        "method": "GET",
+        "url": "=http://127.0.0.1:8000/api/audit/invoices/{{ ($json.body || $json).invoice_id }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf2-code",
+      "name": "Code: Policy Gate & Dispute Claim Builder",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [710, 260],
+      "parameters": {
+        "jsCode": "const req = $('Webhook: Invoice Action Trigger').first().json.body || $('Webhook: Invoice Action Trigger').first().json;\nconst detail = $input.first().json;\nconst inv = detail.invoice;\nconst rc = detail.rate_card;\nconst action = String(req.action || 'DISPUTE').toUpperCase();\nconst note = String(req.note || '').trim();\nconst execId = String($execution.id);\n\nconst priority = inv.variance_usd >= 250 ? 'P1_HIGH_VALUE' : 'P2_STANDARD';\nlet disputeMemo = inv.dispute_memo || null;\n\nif (action === 'DISPUTE') {\n  const rcId = rc ? rc.rate_id : 'CONTRACT-MASTER';\n  disputeMemo = [\n    `FORMAL FREIGHT BILLING DISPUTE — ${inv.invoice_id} [n8n Exec #${execId}]`,\n    `Priority: ${priority} | Carrier: ${inv.carrier_name} | Shipment: ${inv.shipment_id}`,\n    `Hub / Lane: ${inv.hub_name} (${inv.region}) · Mode: ${inv.mode} · Rate Card: ${rcId}`,\n    `Defect Class: ${inv.defect_type}`,\n    `Audit Finding: ${inv.defect_detail}`,\n    `Contracted: $${Number(inv.contract_total_usd).toFixed(2)} | Billed: $${Number(inv.billed_total_usd).toFixed(2)} | Claim Credit: $${Number(inv.variance_usd).toFixed(2)}`,\n    `10-Day SLA Chase: Armed via n8n Workflow WF-02 (Exec #${execId}).`,\n    `Reviewer Note: ${note || 'Automated 3-way match audit failed; please issue credit memo within 10 business days.'}`\n  ].join('\\n');\n}\n\nreturn [{\n  json: {\n    invoice_id: inv.invoice_id,\n    action,\n    note: note || `Executed via live n8n WF-02 (Exec #${execId}, ${priority}).`,\n    dispute_memo: disputeMemo,\n    n8n_execution_id: execId,\n    priority,\n    variance_usd: inv.variance_usd\n  }\n}];"
+      }
+    },
+    {
+      "id": "wf2-commit",
+      "name": "HTTP: Commit Dispute to PartLedger",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/api/n8n/commit-dispute",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf2-respond",
+      "name": "Respond to PartLedger Website",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1240, 260],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Invoice Action Trigger": {
+      "main": [[{ "node": "HTTP: Fetch Invoice & Rate Card", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Fetch Invoice & Rate Card": {
+      "main": [[{ "node": "Code: Policy Gate & Dispute Claim Builder", "type": "main", "index": 0 }]]
+    },
+    "Code: Policy Gate & Dispute Claim Builder": {
+      "main": [[{ "node": "HTTP: Commit Dispute to PartLedger", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Commit Dispute to PartLedger": {
+      "main": [[{ "node": "Respond to PartLedger Website", "type": "main", "index": 0 }]]
+    }
+  }
+}

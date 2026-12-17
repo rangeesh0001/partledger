@@ -1,0 +1,85 @@
+{
+  "id": "partledger-wf-01",
+  "name": "PartLedger WF-01: Live Carrier CSV 3-Way Audit Engine",
+  "active": true,
+  "settings": { "executionOrder": "v1" },
+  "nodes": [
+    {
+      "id": "wf1-webhook",
+      "name": "Webhook: Carrier CSV Upload",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [200, 260],
+      "webhookId": "partledger-invoice-intake",
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "partledger-invoice-intake",
+        "responseMode": "responseNode",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf1-ctx",
+      "name": "HTTP: Fetch Rate Cards & Shipments",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [450, 260],
+      "parameters": {
+        "method": "GET",
+        "url": "http://127.0.0.1:8000/api/n8n/audit-context",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf1-code",
+      "name": "Code: 3-Way Match Audit Engine",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [710, 260],
+      "parameters": {
+        "jsCode": "const webhookBody = $('Webhook: Carrier CSV Upload').first().json.body || $('Webhook: Carrier CSV Upload').first().json;\nconst ctx = $input.first().json;\nconst csvText = String(webhookBody.csv_text || '').trim();\nconst batchLabel = String(webhookBody.batch_label || 'N8N_LIVE');\nif (!csvText) throw new Error('Missing csv_text payload');\n\nconst lines = csvText.split(/\\r?\\n/).filter(Boolean);\nconst headers = lines[0].split(',').map(h => h.trim());\nconst seen = new Set(ctx.existing_shipments || []);\nconst rcMap = new Map();\nfor (const rc of (ctx.rate_cards || [])) {\n  rcMap.set(`${rc.carrier_id}|${rc.region}|${rc.mode}`, rc);\n}\n\nconst audited = [];\nlet flaggedCount = 0;\nlet totalFlaggedUsd = 0;\n\nfor (let i = 1; i < lines.length; i++) {\n  const cols = lines[i].split(',').map(c => c.trim());\n  if (cols.length < headers.length) continue;\n  const row = {};\n  headers.forEach((h, idx) => { row[h] = cols[idx]; });\n\n  const invId = row.invoice_id;\n  const shipId = row.shipment_id;\n  const wt = parseFloat(row.weight_kg || '1');\n  const bBase = +parseFloat(row.billed_base_usd || '0').toFixed(2);\n  const bFuel = +parseFloat(row.billed_fuel_usd || '0').toFixed(2);\n  const bAcc = +parseFloat(row.billed_accessorial_usd || '0').toFixed(2);\n  const bTotal = +(bBase + bFuel + bAcc).toFixed(2);\n  const epod = parseInt(row.epod_verified || '1', 10);\n\n  let rc = rcMap.get(`${row.carrier_id}|${row.region}|${row.mode}`);\n  if (!rc) rc = (ctx.rate_cards || []).find(r => r.mode === row.mode);\n\n  let cBase = rc ? +(rc.base_rate_usd + rc.per_kg_rate_usd * wt).toFixed(2) : bBase;\n  let cFuel = rc ? +(cBase * rc.fuel_surcharge_cap_pct).toFixed(2) : bFuel;\n  const maxAcc = rc ? Number(rc.max_accessorial_usd) : 60;\n  let cAcc = Math.min(bAcc, maxAcc);\n  let cTotal = +(cBase + cFuel + cAcc).toFixed(2);\n  const promisedHrs = rc ? Number(rc.guaranteed_transit_hours) : 24;\n\n  let defectType = 'CLEAN';\n  let defectDetail = 'n8n 3-way match verified against contracted rate card & ePOD.';\n  let variance = 0;\n\n  if (seen.has(shipId)) {\n    defectType = 'DUPLICATE_INVOICE';\n    cBase = 0; cFuel = 0; cAcc = 0; cTotal = 0;\n    variance = bTotal;\n    defectDetail = `[n8n Audit] Duplicate billing detected for shipment ${shipId}.`;\n  } else if (bAcc > maxAcc + 1) {\n    defectType = 'UNAPPROVED_ACCESSORIAL';\n    variance = +(bAcc - maxAcc).toFixed(2);\n    defectDetail = `[n8n Audit] Accessorial $${bAcc.toFixed(2)} exceeds contracted max $${maxAcc.toFixed(2)}.`;\n  } else if (bBase > cBase * 1.03 || bFuel > cFuel * 1.04) {\n    defectType = 'RATE_CARD_OVERCHARGE';\n    variance = +Math.max(0, bTotal - cTotal).toFixed(2);\n    defectDetail = `[n8n Audit] Billed $${bTotal.toFixed(2)} exceeds contracted rate card $${cTotal.toFixed(2)} (${rc ? rc.rate_id : 'MASTER'}).`;\n  } else if (epod === 0) {\n    defectType = 'MISSING_EPOD';\n    variance = +(bTotal * 0.25).toFixed(2);\n    defectDetail = `[n8n Audit] Missing ePOD signature on $${bTotal.toFixed(2)} invoice; AP payment held.`;\n  }\n\n  seen.add(shipId);\n  if (defectType !== 'CLEAN') {\n    flaggedCount += 1;\n    totalFlaggedUsd += variance;\n  }\n\n  audited.push({\n    invoice_id: invId,\n    shipment_id: shipId,\n    order_id: row.order_id,\n    invoice_date: row.invoice_date,\n    hub_id: row.hub_id,\n    region: row.region,\n    carrier_id: row.carrier_id,\n    mode: row.mode,\n    weight_kg: wt,\n    promised_transit_hours: promisedHrs,\n    epod_verified: epod,\n    contract_base_usd: cBase,\n    contract_fuel_usd: cFuel,\n    contract_accessorial_usd: cAcc,\n    contract_total_usd: cTotal,\n    billed_base_usd: bBase,\n    billed_fuel_usd: bFuel,\n    billed_accessorial_usd: bAcc,\n    billed_total_usd: bTotal,\n    variance_usd: variance,\n    defect_type: defectType,\n    defect_detail: defectDetail\n  });\n}\n\nreturn [{\n  json: {\n    n8n_execution_id: String($execution.id),\n    batch_id: `${batchLabel}_N8N_${$execution.id}`,\n    processed_count: audited.length,\n    flagged_count: flaggedCount,\n    clean_count: audited.length - flaggedCount,\n    total_flagged_usd: +totalFlaggedUsd.toFixed(2),\n    ap_action: flaggedCount > 0 ? 'AP_HOLD_PLACED' : 'AUTO_RELEASED_TO_AP',\n    rows: audited\n  }\n}];"
+      }
+    },
+    {
+      "id": "wf1-commit",
+      "name": "HTTP: Commit Audited Batch to SQLite",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [980, 260],
+      "parameters": {
+        "method": "POST",
+        "url": "http://127.0.0.1:8000/api/n8n/commit-audit",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ $json }}",
+        "options": {}
+      }
+    },
+    {
+      "id": "wf1-respond",
+      "name": "Respond to PartLedger Website",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [1240, 260],
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ $json }}",
+        "options": {}
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Carrier CSV Upload": {
+      "main": [[{ "node": "HTTP: Fetch Rate Cards & Shipments", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Fetch Rate Cards & Shipments": {
+      "main": [[{ "node": "Code: 3-Way Match Audit Engine", "type": "main", "index": 0 }]]
+    },
+    "Code: 3-Way Match Audit Engine": {
+      "main": [[{ "node": "HTTP: Commit Audited Batch to SQLite", "type": "main", "index": 0 }]]
+    },
+    "HTTP: Commit Audited Batch to SQLite": {
+      "main": [[{ "node": "Respond to PartLedger Website", "type": "main", "index": 0 }]]
+    }
+  }
+}

@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+data/*.db-wal
+data/*.db-shm
+
+# Next.js / Node
+frontend/node_modules/
+frontend/.next/
+frontend/out/
+n8n-runtime/node_modules/
+n8n-runtime/.n8n/
+*.log
+
+# OS & local personal resume artifacts (keep private locally)
+.DS_Store
+Thumbs.db
+resume_assets/
+Rangeesh_SR_IBM_Supply_Chain_Resume.pdf
+Rangeesh_SR_IBM_Supply_Chain_Resume.docx
